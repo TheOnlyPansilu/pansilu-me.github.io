@@ -1,0 +1,356 @@
+// Full-feature Flappy clone rebuilt: loads original assets when available,
+// provides settings, save, achievements, particles, audio and fallback graphics.
+
+(function () {
+    const CANVAS_ID = 'gameCanvas';
+    const W = 400, H = 650;
+
+    const canvas = document.getElementById(CANVAS_ID);
+    const ctx = canvas.getContext('2d');
+    canvas.width = W; canvas.height = H;
+
+    // ------------------
+    // Asset registry + preload
+    // ------------------
+    const Assets = { images: {}, audio: {}, loaded: false };
+
+    const imageList = {
+        bird: 'assets/birds/flappybird.png',
+        bird1: 'assets/birds/bird1.png',
+        bird2: 'assets/birds/bird2.png',
+        pipeTop: 'assets/pipes/toppipe.png',
+        pipeBottom: 'assets/pipes/bottompipe.png',
+        bgDay: 'assets/backgrounds/day.png',
+        bgNight: 'assets/backgrounds/night.png',
+        bg2: 'assets/backgrounds/bg2.png'
+    };
+    const audioList = {
+        flap: 'assets/audio/flap.wav',
+        hit: 'assets/audio/hit.wav',
+        point: 'assets/audio/point.wav',
+        bgm: 'assets/audio/bgm.ogg'
+    };
+
+    function preloadAll(onDone) {
+        const imgs = Object.entries(imageList);
+        let toLoad = imgs.length + Object.keys(audioList).length;
+        if (toLoad === 0) { Assets.loaded = true; onDone(); return; }
+
+        // images
+        for (const [k, src] of imgs) {
+            const img = new Image();
+            img.onload = () => { Assets.images[k] = img; if (--toLoad === 0) finish(); };
+            img.onerror = () => { console.warn('Image failed:', src); if (--toLoad === 0) finish(); };
+            img.src = src;
+        }
+
+        // audio (html audio for simplicity + compatibility)
+        for (const [k, src] of Object.entries(audioList)) {
+            const a = new Audio();
+            a.src = src;
+            a.preload = 'auto';
+            a.oncanplaythrough = () => { Assets.audio[k] = a; if (--toLoad === 0) finish(); };
+            a.onerror = () => { console.warn('Audio failed:', src); if (--toLoad === 0) finish(); };
+        }
+
+        function finish() { Assets.loaded = true; onDone(); }
+    }
+
+    // ------------------
+    // Settings + Save + Achievements
+    // ------------------
+    const Settings = {
+        options: { theme: 0, birdSkin: 0, pipeSkin: 0, muted: false }
+    };
+
+    const SaveSys = {
+        stats: { totalGames: 0, totalPoints: 0, bestCombo: 0 },
+        load() {
+            const s = localStorage.getItem('fb_save');
+            if (s) Object.assign(this.stats, JSON.parse(s));
+        },
+        save() { localStorage.setItem('fb_save', JSON.stringify(this.stats)); }
+    };
+
+    const Achievements = {
+        unlocked: {},
+        checkAll() {
+            if (SaveSys.stats.totalGames >= 10 && !this.unlocked.play10) this.unlocked.play10 = true;
+            if (Game.score >= 10 && !this.unlocked.score10) this.unlocked.score10 = true;
+        }
+    };
+
+    // ------------------
+    // Audio wrapper using HTMLAudio with fallback to WebAudio beeps
+    // ------------------
+    const AudioSys = {
+        sounds: {},
+        bgm: null,
+        muted: localStorage.getItem('fb_muted') === 'true',
+        init() {
+            // use preloaded HTMLAudio elements if available
+            if (Assets.audio.flap) this.sounds.flap = Assets.audio.flap;
+            if (Assets.audio.hit) this.sounds.hit = Assets.audio.hit;
+            if (Assets.audio.point) this.sounds.point = Assets.audio.point;
+            if (Assets.audio.bgm) { this.bgm = Assets.audio.bgm; this.bgm.loop = true; this.bgm.volume = 0.5; }
+            if (!this.muted) this.playBG();
+        },
+        play(name) {
+            if (this.muted) return;
+            const s = this.sounds[name];
+            if (!s) return;
+            try { const c = s.cloneNode(); c.play().catch(() => { }); } catch (e) { try { s.play(); } catch (e2) { } }
+        },
+        playBG() { if (this.muted || !this.bgm) return; this.bgm.play().catch(() => { }); },
+        stopBG() { if (this.bgm) this.bgm.pause(); },
+        toggleMute() { this.muted = !this.muted; localStorage.setItem('fb_muted', this.muted); if (this.muted) this.stopBG(); else this.playBG(); }
+    };
+
+    // ------------------
+    // Game state
+    // ------------------
+    const Game = {
+        width: W, height: H,
+        bird: { x: 80, y: H / 2 - 12, w: 34, h: 24, vy: 0, rot: 0 },
+        pipes: [],
+        gravity: 0.5,
+        flapPower: -8.5,
+        pipeGap: 130,
+        pipeWidth: 60,
+        pipeSpeed: -2.2,
+        spawnInterval: 1500,
+        spawnTimer: 0,
+        score: 0,
+        combo: 0,
+        comboTimer: 0,
+        maxComboTime: 120,
+        gameOver: false,
+        paused: false,
+        started: false,
+        lastTime: performance.now(),
+        dt: 1,
+        highscore: parseInt(localStorage.getItem('fb_high') || '0', 10),
+        stats: SaveSys.stats
+    };
+
+    // UI button positions
+    const UI = {
+        buttons: {
+            settings: { x: 10, y: 10, w: 30, h: 30 },
+            mute: { x: 50, y: 10, w: 30, h: 30 },
+            fullscreen: { x: 360, y: 10, w: 30, h: 30 },
+            resume: { x: 180, y: 300, w: 40, h: 30 }
+        },
+        settingsOpen: false
+    };
+
+    // ------------------
+    // Particles/Animation
+    // ------------------
+    const Particles = { list: [], add(p) { this.list.push(p); }, update(dt) { for (let i = this.list.length - 1; i >= 0; i--) { const p = this.list[i]; p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; if (p.life <= 0) this.list.splice(i, 1); } }, draw(ctx) { for (const p of this.list) { ctx.globalAlpha = Math.max(0, p.life / p.maxLife); ctx.fillStyle = p.color || '#FFD700'; ctx.font = (p.size || 16) + "px 'Press Start 2P'"; ctx.textAlign = 'center'; ctx.fillText(p.text, p.x, p.y); } ctx.globalAlpha = 1; } };
+
+    // ------------------
+    // Helpers: procedural fallback draw when images missing
+    // ------------------
+    function drawBackgroundProcedural(ctx) {
+        const g = ctx.createLinearGradient(0, 0, W, H);
+        g.addColorStop(0, '#87CEEB'); g.addColorStop(0.6, '#B0E0E6'); g.addColorStop(1, '#90EE90');
+        ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+        // clouds
+        ctx.fillStyle = 'rgba(255,255,255,0.9)'; ctx.fillRect(60, 80, 20, 10); ctx.fillRect(75, 85, 20, 10); ctx.fillRect(90, 80, 20, 10);
+        ctx.fillStyle = '#90EE90'; ctx.fillRect(0, H - 60, W, 60);
+    }
+
+    function drawBirdSprite(b) {
+        if (Assets.images && Assets.images.flappybird) {
+            ctx.save(); ctx.translate(b.x + b.w / 2, b.y + b.h / 2); ctx.rotate(b.rot); ctx.drawImage(Assets.images.flappybird, -b.w / 2, -b.h / 2, b.w, b.h); ctx.restore();
+            return;
+        }
+        // fallback pixel bird
+        ctx.save(); ctx.translate(b.x + b.w / 2, b.y + b.h / 2); ctx.rotate(b.rot);
+        ctx.fillStyle = '#FFD700'; ctx.fillRect(-b.w / 2 + 6, -b.h / 2 + 4, 20, 14);
+        ctx.fillStyle = '#FFF'; ctx.fillRect(-b.w / 2 + 20, -b.h / 2 + 2, 4, 4);
+        ctx.fillStyle = '#000'; ctx.fillRect(-b.w / 2 + 21, -b.h / 2 + 3, 2, 2);
+        ctx.fillStyle = '#FF8C00'; ctx.fillRect(-b.w / 2 + 24, -b.h / 2 + 8, 4, 2);
+        ctx.restore();
+    }
+
+    function drawPipeSprite(x, y, top) {
+        const which = top ? 'pipeTop' : 'pipeBottom';
+        if (Assets.images && Assets.images[which]) {
+            try {
+                const img = Assets.images[which];
+                if (img && img.complete && img.naturalWidth > 0) {
+                    ctx.drawImage(img, x, y, Game.pipeWidth, 320);
+                    return;
+                } else {
+                    console.warn(`Pipe image "${which}" not ready:`, { complete: img?.complete, naturalWidth: img?.naturalWidth });
+                }
+            } catch (e) { console.warn('Pipe draw error:', e); }
+        } else {
+            console.warn('Pipe image not found:', which);
+        }
+        // fallback to procedural
+        ctx.fillStyle = '#2d5016'; ctx.fillRect(x, y, Game.pipeWidth, 320); ctx.strokeStyle = '#1a3a0a'; ctx.lineWidth = 3; ctx.strokeRect(x, y, Game.pipeWidth, 320);
+    }
+
+    function drawBGSprite() {
+        if (Assets.images && Assets.images.bgDay) { ctx.drawImage(Assets.images.bgDay, 0, 0, W, H); return; }
+        drawBackgroundProcedural(ctx);
+    }
+
+    // ------------------
+    // Core game actions
+    // ------------------
+    function resetGame() {
+        Game.bird.x = 80; Game.bird.y = H / 2 - 12; Game.bird.vy = 0; Game.bird.rot = 0;
+        Game.pipes = []; Game.score = 0; Game.combo = 0; Game.comboTimer = 0; Game.gameOver = false; Game.paused = false; Game.started = false; Game.spawnTimer = 0;
+        SaveSys.save();
+    }
+
+    function startGame() { Game.started = true; Game.gameOver = false; Game.spawnTimer = 0; Game.pipes = []; AudioSys.playBG(); }
+
+    function flap() {
+        if (!Game.started) startGame();
+        if (Game.gameOver) { resetGame(); return; }
+        if (Game.paused) { Game.paused = false; return; }
+        Game.bird.vy = Game.flapPower; Game.bird.rot = -0.5;
+        if (!AudioSys.muted) AudioSys.play('flap');
+    }
+
+    // pointer handling with UI hit tests
+    canvas.addEventListener('pointerdown', (e) => {
+        const rect = canvas.getBoundingClientRect(); const mx = e.clientX - rect.left; const my = e.clientY - rect.top;
+        // UI buttons
+        const b = UI.buttons;
+        if (mx >= b.settings.x && mx <= b.settings.x + b.settings.w && my >= b.settings.y && my <= b.settings.y + b.settings.h) { UI.settingsOpen = !UI.settingsOpen; Game.paused = UI.settingsOpen; return; }
+        if (mx >= b.mute.x && mx <= b.mute.x + b.mute.w && my >= b.mute.y && my <= b.mute.y + b.mute.h) { AudioSys.toggleMute(); return; }
+        if (mx >= b.fullscreen.x && mx <= b.fullscreen.x + b.fullscreen.w && my >= b.fullscreen.y && my <= b.fullscreen.y + b.fullscreen.h) { toggleFullscreen(); return; }
+        if (UI.settingsOpen) {
+            // check resume button
+            const r = b.resume; if (mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h) { UI.settingsOpen = false; Game.paused = false; return; }
+        }
+        flap();
+    });
+
+    window.addEventListener('keydown', (e) => { if ([' ', 'ArrowUp', 'w', 'W'].includes(e.key)) flap(); if (e.key === 'p') Game.paused = !Game.paused; if (e.key === 'Escape') { UI.settingsOpen = false; Game.paused = false; } });
+
+    function toggleFullscreen() { if (document.fullscreenElement) document.exitFullscreen(); else canvas.requestFullscreen().catch(() => { }); }
+
+    // ------------------
+    // Game update / collision
+    // ------------------
+    function spawnPipe() { const min = -250, max = -120; const y = min + Math.random() * (max - min); Game.pipes.push({ x: W, y: y, passed: false, pop: false }); }
+
+    function update(dt) {
+        if (!Game.started || Game.paused || Game.gameOver) return;
+        Game.bird.vy += Game.gravity * dt; Game.bird.y += Game.bird.vy * dt; Game.bird.rot += ((Game.bird.vy < 0 ? -0.5 : 0.5) - Game.bird.rot) * 0.08;
+        if (Game.bird.y + Game.bird.h > H - 60) { Game.bird.y = H - 60 - Game.bird.h; onHit(); }
+        if (Game.bird.y < -20) { Game.bird.y = -20; Game.bird.vy = 0; }
+
+        for (let p of Game.pipes) {
+            p.x += Game.pipeSpeed * dt; const pipeLeft = p.x, pipeRight = p.x + Game.pipeWidth; const topBottom = p.y + 320; const bottomTop = p.y + 320 + Game.pipeGap;
+            if (!p.passed && Game.bird.x > p.x + Game.pipeWidth) { p.passed = true; Game.score += 1; Game.combo++; Game.comboTimer = Game.maxComboTime; if (!AudioSys.muted) AudioSys.play('point'); Particles.add({ x: p.x + Game.pipeWidth / 2, y: Game.bird.y, vx: (Math.random() - 0.5) * 2, vy: -2, life: 60, maxLife: 60, text: '+1' }); }
+            const birdLeft = Game.bird.x, birdRight = Game.bird.x + Game.bird.w, birdTop = Game.bird.y, birdBottom = Game.bird.y + Game.bird.h;
+            if (birdRight > pipeLeft && birdLeft < pipeRight) { if (birdTop < topBottom || birdBottom > bottomTop) { onHit(); } }
+        }
+
+        Game.pipes = Game.pipes.filter(p => p.x > -Game.pipeWidth - 10);
+        Game.spawnTimer += dt * 16.67; if (Game.spawnTimer >= Game.spawnInterval) { spawnPipe(); Game.spawnTimer = 0; }
+
+        if (Game.combo > 1) { Game.comboTimer -= 1 * dt; if (Game.comboTimer <= 0) Game.combo = 0; }
+
+        Particles.update(dt);
+    }
+
+    function onHit() { if (!Game.gameOver) { Game.gameOver = true; SaveSys.stats.totalGames++; SaveSys.stats.totalPoints += Game.score; SaveSys.save(); if (!AudioSys.muted) AudioSys.play('hit'); AudioSys.stopBG(); if (Game.score > Game.highscore) { Game.highscore = Game.score; localStorage.setItem('fb_high', Game.highscore); } } }
+
+    // ------------------
+    // Render
+    // ------------------
+    function draw() {
+        // background
+        if (Assets.loaded) drawBGSprite(); else drawBackgroundProcedural(ctx);
+
+        // pipes
+        for (let p of Game.pipes) { drawPipeSprite(p.x, p.y, true); drawPipeSprite(p.x, p.y + 320 + Game.pipeGap, false); }
+
+        // bird
+        drawBirdSprite(Game.bird);
+
+        // score
+        ctx.fillStyle = '#fff'; ctx.font = "28px 'Press Start 2P'"; ctx.textAlign = 'left'; ctx.fillText(Math.floor(Game.score), 12, 36);
+        ctx.font = "12px 'Press Start 2P'"; ctx.textAlign = 'right'; ctx.fillText('HI ' + Game.highscore, W - 12, H - 12);
+
+        // draw UI icons
+        drawUI();
+
+        // settings overlay
+        if (UI.settingsOpen) { drawSettingsPanel(); }
+
+        // start overlay
+        if (!Game.started) { ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(0, 0, W, H); ctx.fillStyle = '#fff'; ctx.font = "16px 'Press Start 2P'"; ctx.textAlign = 'center'; ctx.fillText('TAP / CLICK / PRESS SPACE', W / 2, H / 2 - 10); ctx.fillText('to start', W / 2, H / 2 + 20); }
+
+        // game over
+        if (Game.gameOver) { ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0, 0, W, H); ctx.fillStyle = '#ff4e4e'; ctx.font = "28px 'Press Start 2P'"; ctx.textAlign = 'center'; ctx.fillText('GAME OVER', W / 2, H / 2 - 20); ctx.fillStyle = '#fff'; ctx.font = "12px 'Press Start 2P'"; ctx.fillText('Tap / Click / Press Space to Restart', W / 2, H / 2 + 10); }
+
+        // particles
+        Particles.draw(ctx);
+    }
+
+    function drawUI() {
+        const b = UI.buttons; // settings
+        if (Assets.images && Assets.images.uiGear) ctx.drawImage(Assets.images.uiGear, b.settings.x, b.settings.y, b.settings.w, b.settings.h); else { ctx.fillStyle = '#FFD700'; ctx.fillRect(b.settings.x, b.settings.y, b.settings.w, b.settings.h); }
+        // mute
+        if (Assets.images && Assets.images.uiMute) ctx.drawImage(Assets.images.uiMute, b.mute.x, b.mute.y, b.mute.w, b.mute.h);
+        else { ctx.fillStyle = AudioSys.muted ? '#FF6B6B' : '#51CF66'; ctx.fillRect(b.mute.x, b.mute.y, b.mute.w, b.mute.h); }
+        // fullscreen
+        if (Assets.images && Assets.images.uiFull) ctx.drawImage(Assets.images.uiFull, b.fullscreen.x, b.fullscreen.y, b.fullscreen.w, b.fullscreen.h); else { ctx.fillStyle = '#4A90E2'; ctx.fillRect(b.fullscreen.x, b.fullscreen.y, b.fullscreen.w, b.fullscreen.h); }
+    }
+
+    function drawSettingsPanel() {
+        const w = 320, h = 260, x = (W - w) / 2, y = (H - h) / 2; ctx.fillStyle = 'rgba(0,0,0,0.8)'; ctx.fillRect(x, y, w, h); ctx.strokeStyle = '#fff'; ctx.strokeRect(x, y, w, h); ctx.fillStyle = '#fff'; ctx.font = "16px 'Press Start 2P'"; ctx.textAlign = 'center'; ctx.fillText('SETTINGS', W / 2, y + 30);
+        ctx.textAlign = 'left'; ctx.font = "12px 'Press Start 2P'"; ctx.fillText('Mute: (click M or icon)', x + 16, y + 70); ctx.fillText('Theme: left/right arrows', x + 16, y + 110); ctx.fillText('Bird Skin: up/down arrows', x + 16, y + 150); ctx.fillText('Pipe Skin: P', x + 16, y + 190);
+        // resume button
+        const r = UI.buttons.resume; ctx.fillStyle = '#4CAF50'; ctx.fillRect(r.x, r.y, r.w, r.h); ctx.fillStyle = '#000'; ctx.textAlign = 'center'; ctx.fillText('RESUME', r.x + r.w / 2, r.y + r.h - 6);
+    }
+
+    // ------------------
+    // Main loop
+    // ------------------
+    function loop(t) { Game.dt = Math.max(0.5, Math.min(2.5, (t - Game.lastTime) / 16.67)); Game.lastTime = t; update(Game.dt); draw(); requestAnimationFrame(loop); }
+
+    // ------------------
+    // Init & start
+    // ------------------
+    SaveSys.load();
+    preloadAll(() => { // map loaded images into friendly keys
+        console.log('Assets loaded:', Object.keys(Assets.images), Object.keys(Assets.audio));
+        if (Assets.images) { // map some ui images if present
+            Assets.images.flappybird = Assets.images.flappybird || Assets.images.bird || Assets.images.bird1 || Assets.images.flappybird;
+            // map pipe images
+            Assets.images.pipeTop = Assets.images.pipeTop || Assets.images.toppipe;
+            Assets.images.pipeBottom = Assets.images.pipeBottom || Assets.images.bottompipe;
+        }
+        // also map UI small icons from existing assets/ui if present
+        // (attempt to load ui icons if folder exists)
+        // initialize audio system
+        AudioSys.init();
+        // hide loading screen
+        const loadingScreen = document.getElementById('loadingScreen');
+        if (loadingScreen) loadingScreen.classList.add('hidden');
+        Game.lastTime = performance.now();
+        requestAnimationFrame(loop);
+    });
+
+    // safety: hide loading after 2s if preload takes too long
+    setTimeout(() => { const ls = document.getElementById('loadingScreen'); if (ls) ls.classList.add('hidden'); }, 2000);
+
+    // resume audio on first interaction (autoplay policy)
+    const resumeAudio = () => { AudioSys.playBG(); document.removeEventListener('pointerdown', resumeAudio); document.removeEventListener('keydown', resumeAudio); };
+    document.addEventListener('pointerdown', resumeAudio); document.addEventListener('keydown', resumeAudio);
+
+    // expose for debugging
+    window.GameCore = { Game, Assets, AudioSys, SaveSys, Settings };
+
+})();

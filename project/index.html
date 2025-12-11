@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="mobile-web-app-capable" content="yes">
+    <title>Flappy Bird Ultimate Edition</title>
+
+    <link rel="stylesheet" href="css/styles.css">
+
+    <!-- Pixel Font -->
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+</head>
+
+<body>
+
+    <!-- Loading Screen -->
+    <div id="loadingScreen" class="loading-screen">
+        <div id="loadingText">Loading...</div>
+        <div id="currentAsset" class="current-asset">Starting...</div>
+        <div id="loadingBarContainer" class="loading-bar-container">
+            <div id="loadingBar" class="loading-bar"></div>
+        </div>
+    </div>
+
+    <!-- Game Canvas -->
+    <canvas id="gameCanvas" width="400" height="650" class="game-canvas"></canvas>
+
+    <!-- =========================== -->
+    <!-- SCRIPTS (modular architecture) -->
+    <!-- Load in dependency order -->
+    <!-- =========================== -->
+    <script src="js/preload.js"></script>
+    <script src="js/audio.js"></script>
+    <script src="js/settings.js"></script>
+    <script src="js/save.js"></script>
+    <script src="js/achievements.js"></script>
+    <script src="js/particles.js"></script>
+    <script src="js/graphics.js"></script>
+    <script src="js/renderer.js"></script>
+    <script src="js/ui.js"></script>
+    <script src="js/animation.js"></script>
+    <script src="js/physics.js"></script>
+    <script src="js/engine.js"></script>
+    <script src="js/input.js"></script>
+    <script src="js/main.js"></script>
+
+</body>
+
+</html>

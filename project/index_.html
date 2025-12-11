@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Flappy Bird with Preloader</title>
+    <style>
+        body {
+            text-align: center;
+            font-family: sans-serif;
+            margin: 0;
+            overflow: hidden;
+        }
+
+        canvas {
+            display: block;
+            margin: auto;
+            background: black;
+        }
+
+        #loadingScreen {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            background: black;
+            color: white;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-direction: column;
+        }
+
+        #currentAsset {
+            margin-top: 5px;
+        }
+
+        #loadingBarContainer {
+            width: 80%;
+            height: 20px;
+            background: #333;
+            margin-top: 10px;
+        }
+
+        #loadingBar {
+            width: 0%;
+            height: 100%;
+            background: #4CAF50;
+        }
+
+        .game-canvas {
+            display: none;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div id="loadingScreen">
+        <div id="loadingText">Loading...</div>
+        <div id="currentAsset">Starting...</div>
+        <div id="loadingBarContainer">
+            <div id="loadingBar"></div>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas" width="400" height="650" class="game-canvas"></canvas>
+
+    <script>
+        // ---------------------- ASSETS ----------------------
+        const images = {
+            background: "assets/bg/bg2.png",
+            bird: "assets/birds/flappybird.png",
+            topPipe: "assets/pipes/toppipe.png",
+            bottomPipe: "assets/pipes/bottompipe.png",
+            gear: "assets/ui/gear.png",
+            mute: "assets/ui/mute.png",
+            unmute: "assets/ui/unmute.png",
+            fullscreen: "assets/ui/fullscreen.png",
+            exitFullscreen: "assets/ui/exit-fullscreen.png"
+        };
+
+        const sounds = {
+            point: "assets/audio/point.wav",
+            hit: "assets/audio/hit.wav",
+            flap: "assets/audio/flap.wav",
+            bgm: "assets/audio/bgm1.ogg"
+        };
+
+        // ---------------------- PRELOADER ----------------------
+        let loadedAssets = 0;
+        const totalAssets = Object.keys(images).length + Object.keys(sounds).length;
+        const loadedImages = {};
+        const loadedSounds = {};
+
+        const loadingBar = document.getElementById("loadingBar");
+        const loadingText = document.getElementById("loadingText");
+        const currentAsset = document.getElementById("currentAsset");
+        const loadingScreen = document.getElementById("loadingScreen");
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+
+        function updateLoadingBar(assetName) {
+            loadedAssets++;
+            currentAsset.textContent = "Loading: " + assetName;
+            const percent = (loadedAssets / totalAssets) * 100;
+            loadingBar.style.width = percent + "%";
+            loadingText.textContent = `Loading... ${Math.floor(percent)}%`;
+            if (loadedAssets >= totalAssets) {
+                loadingScreen.style.display = "none";
+                canvas.style.display = "block";
+                startGame();
+            }
+        }
+
+        // Load images
+        for (let key in images) {
+            const img = new Image();
+            img.src = images[key];
+            img.onload = () => updateLoadingBar(key);
+            img.onerror = () => updateLoadingBar(key);
+            loadedImages[key] = img;
+        }
+
+        // Load sounds
+        for (let key in sounds) {
+            const audio = new Audio();
+            audio.src = sounds[key];
+            audio.oncanplaythrough = () => updateLoadingBar(key);
+            audio.onerror = () => updateLoadingBar(key);
+            loadedSounds[key] = audio;
+        }
+
+        // ---------------------- GAME ----------------------
+        function startGame() {
+            const GAME_WIDTH = canvas.width;
+            const GAME_HEIGHT = canvas.height;
+            const birdWidth = 34;
+            const birdHeight = 24;
+            const pipeWidth = 64;
+            const pipeHeight = 512;
+
+            let bird = { x: GAME_WIDTH / 8, y: GAME_HEIGHT / 2, width: birdWidth, height: birdHeight, velocityY: 0, rotation: 0 };
+            let pipes = [];
+            let gravity = 0.5;
+            let velocityX = -2;
+            let score = 0;
+            let gameOver = false;
+            let paused = false;
+            let showSettings = false;
+
+            let highScore = localStorage.getItem("flappyHighScore") || 0;
+            let muted = localStorage.getItem("flappyMuted") === "true";
+            const bgm = loadedSounds.bgm;
+            bgm.loop = true;
+            bgm.volume = 0.6;
+            if (!muted) bgm.play();
+
+            const pointSound = loadedSounds.point;
+            const hitSound = loadedSounds.hit;
+            const flapSound = loadedSounds.flap;
+
+            // ---------------------- DRAW ----------------------
+            function draw() {
+                ctx.drawImage(loadedImages.background, 0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+                for (let pipe of pipes) ctx.drawImage(pipe.image, pipe.x, pipe.y, pipeWidth, pipeHeight);
+
+                ctx.save();
+                ctx.translate(bird.x + bird.width / 2, bird.y + bird.height / 2);
+                ctx.rotate(bird.rotation);
+                ctx.drawImage(loadedImages.bird, -bird.width / 2, -bird.height / 2, bird.width, bird.height);
+                ctx.restore();
+
+                ctx.fillStyle = "white";
+                ctx.font = "40px Comic Sans MS";
+                ctx.textAlign = "left";
+                ctx.fillText(Math.floor(score), 5, 40);
+
+                ctx.font = "20px Comic Sans MS";
+                ctx.textAlign = "right";
+                ctx.fillText("Highscore: " + highScore, GAME_WIDTH - 10, GAME_HEIGHT - 10);
+
+                ctx.drawImage(loadedImages.gear, GAME_WIDTH - 40, 10, 30, 30);
+
+                if (showSettings) {
+                    ctx.fillStyle = "rgba(0,0,0,0.8)";
+                    ctx.fillRect(GAME_WIDTH / 6, GAME_HEIGHT / 4, GAME_WIDTH * 2 / 3, GAME_HEIGHT / 2);
+
+                    ctx.fillStyle = "white";
+                    ctx.font = "28px Comic Sans MS";
+                    ctx.textAlign = "center";
+                    ctx.fillText("Settings", GAME_WIDTH / 2, GAME_HEIGHT / 4 + 40);
+
+                    ctx.font = "20px Comic Sans MS";
+                    ctx.fillText("Game Paused", GAME_WIDTH / 2, GAME_HEIGHT / 4 + 80);
+
+                    ctx.fillStyle = "#4CAF50";
+                    ctx.fillRect(GAME_WIDTH / 2 - 60, GAME_HEIGHT / 4 + 120, 120, 40);
+                    ctx.fillStyle = "white";
+                    ctx.fillText("Resume", GAME_WIDTH / 2, GAME_HEIGHT / 4 + 145);
+
+                    ctx.drawImage(muted ? loadedImages.mute : loadedImages.unmute, GAME_WIDTH / 2 - 80, GAME_HEIGHT / 4 + 190, 40, 40);
+
+                    const isFullscreen = document.fullscreenElement != null;
+                    ctx.drawImage(isFullscreen ? loadedImages.exitFullscreen : loadedImages.fullscreen, GAME_WIDTH / 2 + 40, GAME_HEIGHT / 4 + 190, 40, 40);
+                }
+
+                if (gameOver) {
+                    ctx.fillStyle = "red";
+                    ctx.font = "50px Comic Sans MS";
+                    ctx.textAlign = "center";
+                    ctx.fillText(`Game Over: ${Math.floor(score)}`, GAME_WIDTH / 2, GAME_HEIGHT / 2);
+
+                    ctx.fillStyle = "white";
+                    ctx.font = "22px Comic Sans MS";
+                    ctx.fillText("Tap/Click or Press Space to restart", GAME_WIDTH / 2, GAME_HEIGHT / 2 + 48);
+                }
+            }
+
+            // ---------------------- GAME LOGIC ----------------------
+            function toggleFullscreen() {
+                if (!document.fullscreenElement) canvas.requestFullscreen();
+                else document.exitFullscreen();
+            }
+
+            function move(delta) {
+                bird.velocityY += gravity * delta;
+                bird.y += bird.velocityY * delta;
+
+                const targetRot = bird.velocityY < 0 ? -0.3 : 0.5;
+                bird.rotation += (targetRot - bird.rotation) * 0.1;
+
+                if (bird.y > GAME_HEIGHT) return endGame();
+
+                for (let pipe of pipes) {
+                    pipe.x += velocityX * delta;
+
+                    if (!pipe.passed && bird.x > pipe.x + pipeWidth) {
+                        score += 0.5;
+                        pipe.passed = true;
+                        if (score % 1 === 0 && !muted) pointSound.play();
+                    }
+
+                    if (bird.x < pipe.x + pipeWidth && bird.x + bird.width > pipe.x && bird.y < pipe.y + pipeHeight && bird.y + bird.height > pipe.y) return endGame();
+                }
+
+                pipes = pipes.filter(pipe => pipe.x > -pipeWidth);
+            }
+
+            function createPipe() {
+                const randomY = -pipeHeight / 4 - Math.random() * (pipeHeight / 2);
+                const opening = GAME_HEIGHT / 4;
+                pipes.push({ x: GAME_WIDTH, y: randomY, image: loadedImages.topPipe, passed: false });
+                pipes.push({ x: GAME_WIDTH, y: randomY + pipeHeight + opening, image: loadedImages.bottomPipe, passed: false });
+            }
+
+            function resetGame() {
+                bird.x = GAME_WIDTH / 8; bird.y = GAME_HEIGHT / 2; bird.velocityY = 0; bird.rotation = 0;
+                pipes = []; score = 0; gameOver = false; paused = false; showSettings = false;
+                bgm.currentTime = 0;
+                if (!muted) bgm.play();
+            }
+
+            function endGame() {
+                gameOver = true;
+                if (!muted) hitSound.play();
+                bgm.pause();
+                if (score > highScore) {
+                    highScore = Math.floor(score);
+                    localStorage.setItem("flappyHighScore", highScore);
+                }
+            }
+
+            function flap() {
+                bird.velocityY = -8;
+                bird.rotation = -0.5;
+                if (bgm.paused && !gameOver && !muted) bgm.play();
+                if (!muted) flapSound.play();
+            }
+
+            function handlePointer(mx, my) {
+                if (mx >= GAME_WIDTH - 40 && mx <= GAME_WIDTH - 10 && my >= 10 && my <= 40) {
+                    paused = true; showSettings = true; bgm.pause(); return;
+                }
+
+                if (showSettings) {
+                    if (mx >= GAME_WIDTH / 2 - 60 && mx <= GAME_WIDTH / 2 + 60 && my >= GAME_HEIGHT / 4 + 120 && my <= GAME_HEIGHT / 4 + 160) {
+                        paused = false; showSettings = false;
+                        if (!gameOver && !muted) bgm.play();
+                        return;
+                    }
+                    if (mx >= GAME_WIDTH / 2 - 80 && mx <= GAME_WIDTH / 2 - 40 && my >= GAME_HEIGHT / 4 + 190 && my <= GAME_HEIGHT / 4 + 230) {
+                        muted = !muted; localStorage.setItem("flappyMuted", muted);
+                        if (muted) bgm.pause(); else if (!gameOver && !paused) bgm.play();
+                        return;
+                    }
+                    if (mx >= GAME_WIDTH / 2 + 40 && mx <= GAME_WIDTH / 2 + 80 && my >= GAME_HEIGHT / 4 + 190 && my <= GAME_HEIGHT / 4 + 230) {
+                        toggleFullscreen(); return;
+                    }
+                }
+
+                if (!gameOver && !paused) flap();
+                else if (gameOver) resetGame();
+            }
+
+            // ---------------------- INPUT ----------------------
+            document.addEventListener("keydown", e => {
+                if (!gameOver && !paused && [" ", "ArrowUp", "w"].includes(e.key)) flap();
+                if (gameOver && e.key === " ") resetGame();
+            });
+
+            canvas.addEventListener("click", e => { const r = canvas.getBoundingClientRect(); handlePointer(e.clientX - r.left, e.clientY - r.top); });
+            canvas.addEventListener("touchstart", e => { e.preventDefault(); const r = canvas.getBoundingClientRect(); handlePointer(e.touches[0].clientX - r.left, e.touches[0].clientY - r.top); });
+
+            // ---------------------- PIPE CREATION ----------------------
+            setInterval(() => { if (!gameOver && !paused) createPipe(); }, 1500);
+
+            // ---------------------- GAME LOOP ----------------------
+            let lastTime = performance.now();
+            function gameLoop(t) {
+                const delta = (t - lastTime) / 16.67;
+                lastTime = t;
+                if (!gameOver && !paused) move(delta);
+                draw();
+                requestAnimationFrame(gameLoop);
+            }
+
+            requestAnimationFrame(gameLoop);
+        }
+    </script>
+</body>
+
+</html>
